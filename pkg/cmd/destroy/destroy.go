@@ -157,35 +157,7 @@ func (o *Options) Destroy(name string) error {
 	}
 
 	if preview.Spec.DestroyCommand.Command != "" {
-		previewNamespace := preview.Spec.Resources.Namespace
-
-		previewPath := preview.Spec.DestroyCommand.Path
-		if previewPath == "" {
-			previewPath = "preview"
-		}
-		dir := o.Dir
-		if dir == "" {
-			dir, err = o.gitCloneSource(preview, previewPath)
-			if err != nil {
-				return fmt.Errorf("failed to git clone preview source: %w", err)
-			}
-			defer os.RemoveAll(dir)
-		}
-
-		fullPreviewPath := filepath.Join(dir, previewPath)
-		exists, err := files.DirExists(fullPreviewPath)
-		if err != nil {
-			return fmt.Errorf("failed to check existence of preview directory %s: %w", fullPreviewPath, err)
-		}
-
-		if exists {
-			o.DevDir, err = previews.CreateJXValuesFileWithCloneDir(o.GitClient, o.JXClient, o.Namespace, fullPreviewPath, previewNamespace, o.GitUser, o.GitToken, o.DevDir)
-			if err != nil {
-				log.Logger().WithError(err).Warnf("failed to create the jx-values.yaml file")
-			}
-		}
-
-		err = o.runDeletePreviewCommand(preview, dir)
+		err := o.runDestroyPreviewCommand(preview)
 		if err != nil {
 			if o.FailOnHelmError {
 				return fmt.Errorf("failed to delete preview resources: %w", err)
@@ -239,7 +211,36 @@ func (o *Options) Validate() error {
 	return nil
 }
 
-func (o *Options) runDeletePreviewCommand(preview *v1alpha1.Preview, dir string) error {
+func (o *Options) runDestroyPreviewCommand(preview *v1alpha1.Preview) error {
+	previewNamespace := preview.Spec.Resources.Namespace
+
+	previewPath := preview.Spec.DestroyCommand.Path
+	if previewPath == "" {
+		previewPath = "preview"
+	}
+	dir := o.Dir
+	if dir == "" {
+		var err error
+		dir, err = o.gitCloneSource(preview, previewPath)
+		if err != nil {
+			return fmt.Errorf("failed to git clone preview source: %w", err)
+		}
+		defer os.RemoveAll(dir)
+	}
+
+	fullPreviewPath := filepath.Join(dir, previewPath)
+	exists, err := files.DirExists(fullPreviewPath)
+	if err != nil {
+		return fmt.Errorf("failed to check existence of preview directory %s: %w", fullPreviewPath, err)
+	}
+
+	if exists {
+		o.DevDir, err = previews.CreateJXValuesFileWithCloneDir(o.GitClient, o.JXClient, o.Namespace, fullPreviewPath, previewNamespace, o.GitUser, o.GitToken, o.DevDir)
+		if err != nil {
+			log.Logger().WithError(err).Warnf("failed to create the jx-values.yaml file")
+		}
+	}
+
 	destroyCmd := preview.Spec.DestroyCommand
 
 	envVars := map[string]string{}
@@ -256,7 +257,7 @@ func (o *Options) runDeletePreviewCommand(preview *v1alpha1.Preview, dir string)
 		Dir:  dir,
 		Env:  envVars,
 	}
-	_, err := o.CommandRunner(c)
+	_, err = o.CommandRunner(c)
 	if err != nil {
 		return fmt.Errorf("failed to run destroy command: %w", err)
 	}
