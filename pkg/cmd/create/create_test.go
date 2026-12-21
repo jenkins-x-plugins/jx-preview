@@ -319,7 +319,7 @@ func AssertPreview(t *testing.T, customService string, failSync bool, podState c
 	require.NoError(t, err, "failed to delete preview %s", previewName)
 
 	require.Len(t, runner.OrderedCommands, 7)
-	assert.Equal(t, "helmfile --file "+tmpDir+"/preview/helmfile.yaml.gotmpl destroy", runner.OrderedCommands[6].CLI(), "second command")
+	assert.Equal(t, "helmfile --file "+tmpDir+"/preview/helmfile.yaml.gotmpl destroy --skip-charts", runner.OrderedCommands[6].CLI(), "second command")
 
 	// now lets check we removed the preview namespace
 	namespaceList, err := do.KubeClient.CoreV1().Namespaces().List(ctx, metav1.ListOptions{})

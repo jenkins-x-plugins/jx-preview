@@ -326,7 +326,8 @@ func (o *Options) createDestroyCommand(envVars map[string]string) v1alpha1.Comma
 	if o.Debug {
 		args = append(args, "--debug")
 	}
-	args = append(args, "destroy")
+	// Uninstalling doesn't need the charts, and pulling them fails when the gc job can't reach a private chart registry.
+	args = append(args, "destroy", "--skip-charts")
 
 	var env []v1alpha1.EnvVar
 	// We don't actually know which environment variables are needed. Maybe do "helm delete $(helm ls --short)" instead
