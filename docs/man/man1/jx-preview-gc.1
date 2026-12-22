@@ -15,13 +15,17 @@ jx\-preview\-gc \- Garbage collect Preview environments for closed or merged Pul
 
 .SH DESCRIPTION
 .PP
-Garbage collect Jenkins X preview environments.
+Garbage collect JayeX preview environments.
 
 .PP
 If a pull request is merged or closed the associated preview environment will be deleted.
 
 
 .SH OPTIONS
+.PP
+\fB\-\-dry\-run\fP[=false]
+    Don't garbage collect, just display which would be deleted
+
 .PP
 \fB\-\-gc\-drafts\fP[=false]
     Also garbage collect drafts

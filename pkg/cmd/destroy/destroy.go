@@ -3,7 +3,10 @@ package destroy
 import (
 	"context"
 	"fmt"
+	"os"
 	"path/filepath"
+
+	"github.com/jenkins-x/jx-helpers/v3/pkg/files"
 
 	"github.com/jenkins-x/jx-helpers/v3/pkg/input"
 	"github.com/jenkins-x/jx-helpers/v3/pkg/input/inputfactory"
@@ -61,6 +64,7 @@ type Options struct {
 	GitClient          gitclient.Interface
 	CommandRunner      cmdrunner.CommandRunner
 	Input              input.Interface
+	DevDir             string
 }
 
 // NewCmdPreviewDestroy creates a command object for the command
@@ -121,6 +125,14 @@ func (o *Options) Run() error {
 
 	}
 
+	defer func() {
+		if o.DevDir != "" {
+			err := os.RemoveAll(o.DevDir)
+			if err != nil {
+				log.Logger().WithError(err).Warnf("failed to remove %s", o.DevDir)
+			}
+		}
+	}()
 	for _, name := range o.Names {
 		err = o.Destroy(name)
 		if err != nil {
@@ -144,28 +156,14 @@ func (o *Options) Destroy(name string) error {
 		return fmt.Errorf("failed to find preview %s in namespace %s: %w", name, ns, err)
 	}
 
-	if o.Dir == "" {
-		dir, err := o.gitCloneSource(preview)
+	if preview.Spec.DestroyCommand.Command != "" {
+		err := o.runDestroyPreviewCommand(preview)
 		if err != nil {
-			return fmt.Errorf("failed to git clone preview source: %w", err)
+			if o.FailOnHelmError {
+				return fmt.Errorf("failed to delete preview resources: %w", err)
+			}
+			log.Logger().WithError(err).Warnf("could not delete preview resources")
 		}
-
-		o.Dir = dir
-	}
-
-	previewNamespace := preview.Spec.Resources.Namespace
-
-	_, err = previews.CreateJXValuesFile(o.GitClient, o.JXClient, o.Namespace, o.Dir, previewNamespace, o.GitUser, o.GitToken)
-	if err != nil {
-		return fmt.Errorf("failed to create the jx-values.yaml file: %w", err)
-	}
-
-	err = o.runDeletePreviewCommand(preview, o.Dir)
-	if err != nil {
-		if o.FailOnHelmError {
-			return fmt.Errorf("failed to delete preview resources: %w", err)
-		}
-		log.Logger().Warnf("could not delete preview resources: %s", err.Error())
 	}
 
 	err = o.deletePreviewNamespace(preview)
@@ -213,7 +211,36 @@ func (o *Options) Validate() error {
 	return nil
 }
 
-func (o *Options) runDeletePreviewCommand(preview *v1alpha1.Preview, dir string) error {
+func (o *Options) runDestroyPreviewCommand(preview *v1alpha1.Preview) error {
+	previewNamespace := preview.Spec.Resources.Namespace
+
+	previewPath := preview.Spec.DestroyCommand.Path
+	if previewPath == "" {
+		previewPath = "preview"
+	}
+	dir := o.Dir
+	if dir == "" {
+		var err error
+		dir, err = o.gitCloneSource(preview, previewPath)
+		if err != nil {
+			return fmt.Errorf("failed to git clone preview source: %w", err)
+		}
+		defer os.RemoveAll(dir)
+	}
+
+	fullPreviewPath := filepath.Join(dir, previewPath)
+	exists, err := files.DirExists(fullPreviewPath)
+	if err != nil {
+		return fmt.Errorf("failed to check existence of preview directory %s: %w", fullPreviewPath, err)
+	}
+
+	if exists {
+		o.DevDir, err = previews.CreateJXValuesFileWithCloneDir(o.GitClient, o.JXClient, o.Namespace, fullPreviewPath, previewNamespace, o.GitUser, o.GitToken, o.DevDir)
+		if err != nil {
+			log.Logger().WithError(err).Warnf("failed to create the jx-values.yaml file")
+		}
+	}
+
 	destroyCmd := preview.Spec.DestroyCommand
 
 	envVars := map[string]string{}
@@ -230,7 +257,7 @@ func (o *Options) runDeletePreviewCommand(preview *v1alpha1.Preview, dir string)
 		Dir:  dir,
 		Env:  envVars,
 	}
-	_, err := o.CommandRunner(c)
+	_, err = o.CommandRunner(c)
 	if err != nil {
 		return fmt.Errorf("failed to run destroy command: %w", err)
 	}
@@ -264,13 +291,24 @@ func (o *Options) deletePreviewNamespace(preview *v1alpha1.Preview) error {
 	return nil
 }
 
-func (o *Options) gitCloneSource(preview *v1alpha1.Preview) (string, error) {
+func (o *Options) gitCloneSource(preview *v1alpha1.Preview, path string) (string, error) {
 	if o.GitClient == nil {
 		o.GitClient = cli.NewCLIClient("", o.CommandRunner)
 	}
-	gitURL := preview.Spec.Source.URL
+	spec := preview.Spec
+	gitURL := spec.Source.CloneURL
 	if gitURL == "" {
 		return "", fmt.Errorf("no preview.Spec.Source.URL to clone for preview %s", preview.Name)
 	}
-	return gitclient.CloneToDir(o.GitClient, gitURL, "")
+	dir, err := gitclient.SparseCloneToDir(o.GitClient, gitURL, "", false, path)
+	if err != nil {
+		return "", err
+	}
+	if spec.PullRequest.LatestCommit != "" {
+		err := gitclient.Checkout(o.GitClient, dir, spec.PullRequest.LatestCommit)
+		if err != nil {
+			log.Logger().WithError(err).Warnf("failed to checkout latest commit for preview %s", preview.Name)
+		}
+	}
+	return dir, nil
 }

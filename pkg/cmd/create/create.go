@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/jenkins-x-plugins/jx-preview/pkg/common"
+	v1 "github.com/jenkins-x/jx-api/v4/pkg/apis/jenkins.io/v1"
 
 	"github.com/jenkins-x/jx-helpers/v3/pkg/kube/pods"
 	corev1 "k8s.io/api/core/v1"
@@ -75,6 +76,7 @@ type Options struct {
 	PreviewNamespace string
 	Namespace        string
 	PreviewService   string
+	Selectors        []string
 	DockerRegistry   string
 	BuildNumber      string
 	Version          string
@@ -102,6 +104,7 @@ type Options struct {
 type envVar struct {
 	Name         string
 	DefaultValue func() string
+	AllowEmpty   bool
 }
 
 // NewCmdPreviewCreate creates a command object for the command
@@ -124,6 +127,7 @@ func NewCmdPreviewCreate() (*cobra.Command, *Options) {
 	cmd.Flags().StringVarP(&o.GitUser, "git-user", "", "", "The user name to git clone the environment repository")
 	cmd.Flags().StringVarP(&o.PreviewURLPath, "path", "", "", "An optional path added to the Preview ingress URL. If not specified uses $JX_PREVIEW_PATH")
 	cmd.Flags().StringVarP(&o.PreviewService, "service", "", "", "Specify the service/ingress name to use for the preview URL. If not specified uses $JX_PREVIEW_SERVICE")
+	cmd.Flags().StringArrayVarP(&o.Selectors, "selector", "", []string{}, "Filters releases from the helmfile to deploy based on their labels. Can be repeated to apply multiple filters.")
 	cmd.Flags().DurationVarP(&o.PreviewURLTimeout, "preview-url-timeout", "", time.Minute+5, "Time to wait for the preview URL to be available")
 	cmd.Flags().BoolVarP(&o.NoComment, "no-comment", "", false, "Disables commenting on the Pull Request after preview is created")
 	cmd.Flags().BoolVarP(&o.NoDeployment, "no-deployment", "", false, "Disables registering deployment on the Pull Request after preview is created. Setting the environment variable NO_DEPLOYMENT has the same effect")
@@ -135,7 +139,7 @@ func NewCmdPreviewCreate() (*cobra.Command, *Options) {
 }
 
 func (o *Options) AddFlags(cmd *cobra.Command) {
-	o.Options.DiscoverFromGit = true
+	o.DiscoverFromGit = true
 
 	cmd.Flags().StringVarP(&o.PreviewHelmfile, "file", "f", "", "Preview helmfile.yaml.gotmpl path to use. If not specified it is discovered in preview/helmfile.yaml.gotmpl and created from a template if needed")
 	cmd.Flags().StringVarP(&o.Repository, "app", "", "", "Name of the app or repository")
@@ -383,6 +387,9 @@ func (o *Options) helmfileSyncPreview(envVars map[string]string) error {
 	if o.Debug {
 		args = append(args, "--debug")
 	}
+	for _, selector := range o.Selectors {
+		args = append(args, "--selector", selector)
+	}
 
 	// first lets always make sure we have the latest helm repo updates
 	c := &cmdrunner.Command{
@@ -451,7 +458,7 @@ func (o *Options) CreateHelmfileEnvVars(fn func(string) (string, error)) (map[st
 		{
 			Name: "DOCKER_REGISTRY_ORG",
 			DefaultValue: func() string {
-				return o.Options.Owner
+				return o.Owner
 			},
 		},
 		{
@@ -465,6 +472,14 @@ func (o *Options) CreateHelmfileEnvVars(fn func(string) (string, error)) (map[st
 			DefaultValue: func() string {
 				return o.Version
 			},
+		},
+		{
+			Name:       "PR_HEAD_REF",
+			AllowEmpty: true,
+		},
+		{
+			Name:       "PULL_NUMBER",
+			AllowEmpty: true,
 		},
 	}
 
@@ -481,7 +496,7 @@ func (o *Options) CreateHelmfileEnvVars(fn func(string) (string, error)) (map[st
 				return env, fmt.Errorf("failed to default value of variable %s: %w", name, err)
 			}
 		}
-		if value == "" {
+		if value == "" && !e.AllowEmpty {
 			return env, fmt.Errorf("missing $%s environment variable", name)
 		}
 		env[name] = value
@@ -622,22 +637,17 @@ func (o *Options) updatePipelineActivity(applicationURL, pullRequestURL string) 
 		}
 		a, _, p, _, err := key.GetOrCreatePreview(jxClient, ns)
 		if err == nil && a != nil && p != nil {
-			updated := false
-			if p.ApplicationURL == "" {
-				p.ApplicationURL = applicationURL
-				updated = true
-			}
-			if p.PullRequestURL == "" && pullRequestURL != "" {
-				p.PullRequestURL = pullRequestURL
-				updated = true
-			}
-			if updated {
-				a, err = acts.Update(ctx, a, metav1.UpdateOptions{})
-				if err != nil {
-					log.Logger().Warnf("Failed to update PipelineActivity %s: %s", name, err.Error())
-				} else {
-					log.Logger().Infof("Updated PipelineActivity %s which has status %s", name, string(a.Spec.Status))
-				}
+			p.ApplicationURL = applicationURL
+			p.PullRequestURL = pullRequestURL
+			p.Status = v1.ActivityStatusTypeSucceeded
+			now := metav1.Now()
+			p.CompletedTimestamp = &now
+			activities.UpdateStatus(a, false, nil)
+			a, err = acts.Update(ctx, a, metav1.UpdateOptions{})
+			if err != nil {
+				log.Logger().Warnf("Failed to update PipelineActivity %s: %s", name, err.Error())
+			} else {
+				log.Logger().Infof("Updated PipelineActivity %s which has status %s", name, string(a.Spec.Status))
 			}
 		}
 	} else {

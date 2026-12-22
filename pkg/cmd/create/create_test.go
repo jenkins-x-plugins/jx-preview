@@ -38,19 +38,27 @@ import (
 )
 
 func TestPreviewCreate(t *testing.T) {
-	AssertPreview(t, "", false, "Running", 1)
+	AssertPreview(t, "", false, "Running", 1, nil)
 }
 
 func TestPreviewCreateWithCustomService(t *testing.T) {
-	AssertPreview(t, "custom-service", false, "Running", 0)
+	AssertPreview(t, "custom-service", false, "Running", 0, nil)
+}
+
+func TestPreviewCreateWithSelector(t *testing.T) {
+	AssertPreview(t, "", false, "Running", 1, []string{"app=my-app"})
+}
+
+func TestPreviewCreateWithMultipleSelectors(t *testing.T) {
+	AssertPreview(t, "", false, "Running", 1, []string{"tier=frontend,tier!=proxy", "tier=backend"})
 }
 
 func TestHelmfileSyncFailurePostsPodLogs(t *testing.T) {
-	AssertPreview(t, "", true, "Pending", 8)
-	AssertPreview(t, "", true, "Failed", 0)
+	AssertPreview(t, "", true, "Pending", 8, nil)
+	AssertPreview(t, "", true, "Failed", 0, nil)
 }
 
-func AssertPreview(t *testing.T, customService string, failSync bool, podState corev1.PodPhase, numberOfRestarts int32) {
+func AssertPreview(t *testing.T, customService string, failSync bool, podState corev1.PodPhase, numberOfRestarts int32, selectors []string) {
 	containerRegistry := "ghcr.io"
 	gitUser := "myuser"
 	gitToken := "mytoken"
@@ -77,10 +85,7 @@ func AssertPreview(t *testing.T, customService string, failSync bool, podState c
 
 	ingressHost := serviceName + ".1.2.3.4.nip.io"
 	previewPath := "cheese"
-	previewURL := "http://" + ingressHost
-	if previewPath != "" {
-		previewURL = stringhelpers.UrlJoin(previewURL, previewPath)
-	}
+	previewURL := stringhelpers.UrlJoin("http://"+ingressHost, previewPath)
 
 	kubeClient := SetupKubeClient(serviceName, previewNamespace, ingressHost, podState, numberOfRestarts)
 
@@ -129,7 +134,7 @@ func AssertPreview(t *testing.T, customService string, failSync bool, podState c
 		o.KubeClient = kubeClient
 		o.JXClient = jxClient
 		o.KServeClient = kservefake.NewSimpleClientset()
-		o.PullRequestOptions.Options.JXClient = jxClient
+		o.Options.JXClient = jxClient
 		o.Namespace = ns
 		o.Branch = branch
 		o.GitToken = gitToken
@@ -137,6 +142,7 @@ func AssertPreview(t *testing.T, customService string, failSync bool, podState c
 		o.SourceURL = repoLink + ".git"
 		o.Number = prNumber
 		o.PreviewURLPath = previewPath
+		o.Selectors = selectors
 		if customService != "" {
 			o.PreviewService = customService
 		}
@@ -167,13 +173,38 @@ func AssertPreview(t *testing.T, customService string, failSync bool, podState c
 				if c.Name == "helmfile" && c.Args[2] == "sync" && failSync {
 					return " \tCOMBINED OUTPUT:\n\t\t  Error: UPGRADE FAILED: timed out waiting for the condition", errors.New(" \tCOMBINED OUTPUT:\n\t\t  Error: UPGRADE FAILED: timed out waiting for the condition'")
 				}
+				// helmfile sync
+				if c.Name == "helmfile" && c.Args[2] == "sync" {
+					if failSync {
+						return " \tCOMBINED OUTPUT:\n\t\t  Error: UPGRADE FAILED: timed out waiting for the condition", errors.New(" \tCOMBINED OUTPUT:\n\t\t  Error: UPGRADE FAILED: timed out waiting for the condition'")
+					}
+					if len(selectors) > 0 {
+						expectedSelector := "--selector=" + selectors[0]
+						assert.Contains(t, c.Args, expectedSelector, "helmfile sync command should contain the selector")
+					}
+				}
 				// git clone
 				if c.Name == "git" && c.Args[0] == "clone" {
-					err = os.MkdirAll(filepath.Join(c.Args[2], "helmfiles", "jx"), 0755)
+					// The directory is the second non option
+					dirArg := ""
+					argCounter := 0
+					for _, arg := range c.Args[2:] {
+						if !strings.HasPrefix(arg, "-") {
+							dirArg = arg
+							argCounter++
+							if argCounter == 2 {
+								break
+							}
+						}
+					}
+					if dirArg == "" {
+						return "", fmt.Errorf("failed to detect git clone directory argument from args: %v", c.Args)
+					}
+					err = os.MkdirAll(filepath.Join(dirArg, "helmfiles", "jx"), 0755)
 					if err != nil {
 						return "", err
 					}
-					err = os.WriteFile(filepath.Join(c.Args[2], "helmfiles", "jx", "jx-values.yaml"), []byte(""), 0600)
+					err = os.WriteFile(filepath.Join(dirArg, "helmfiles", "jx", "jx-values.yaml"), []byte(""), 0600)
 					if err != nil {
 						return "", err
 					}
@@ -234,11 +265,11 @@ func AssertPreview(t *testing.T, customService string, failSync bool, podState c
 	require.NoError(t, err, "failed to list PipelineActivity in %s", ns)
 	require.Len(t, actList.Items, 1, "should have one PipelineActivity")
 	activity := actList.Items[0]
-	require.Len(t, activity.Spec.Steps, 2, "PipelineActivity.Spec.Steps")
-	previewStep := activity.Spec.Steps[1]
-	require.NotNil(t, previewStep.Preview, 2, "PipelineActivity.Spec.Steps[1].Preview")
-	assert.Equal(t, previewURL, previewStep.Preview.ApplicationURL, "PipelineActivity.Spec.Steps[1].ApplicationURL")
-	assert.Equal(t, prLink, previewStep.Preview.PullRequestURL, "PipelineActivity.Spec.Steps[1].PullRequestURL")
+	require.Len(t, activity.Spec.Steps, 1, "PipelineActivity.Spec.Steps")
+	previewStep := activity.Spec.Steps[0]
+	require.NotNil(t, previewStep.Preview, "PipelineActivity.Spec.Steps[0].Preview")
+	assert.Equal(t, previewURL, previewStep.Preview.ApplicationURL, "PipelineActivity.Spec.Steps[0].ApplicationURL")
+	assert.Equal(t, prLink, previewStep.Preview.PullRequestURL, "PipelineActivity.Spec.Steps[0].PullRequestURL")
 	t.Logf("found PipelineActivity %s with app URL: %s and PR URL: %s", activity.Name, previewStep.Preview.ApplicationURL, previewStep.Preview.PullRequestURL)
 
 	// now lets test deleting the preview
@@ -287,8 +318,8 @@ func AssertPreview(t *testing.T, customService string, failSync bool, podState c
 	err = do.Run()
 	require.NoError(t, err, "failed to delete preview %s", previewName)
 
-	require.Len(t, runner.OrderedCommands, 3, "should have 2 commands")
-	assert.Equal(t, "helmfile --file "+tmpDir+"/preview/helmfile.yaml.gotmpl destroy", runner.OrderedCommands[2].CLI(), "second command")
+	require.Len(t, runner.OrderedCommands, 7)
+	assert.Equal(t, "helmfile --file "+tmpDir+"/preview/helmfile.yaml.gotmpl destroy", runner.OrderedCommands[6].CLI(), "second command")
 
 	// now lets check we removed the preview namespace
 	namespaceList, err := do.KubeClient.CoreV1().Namespaces().List(ctx, metav1.ListOptions{})
