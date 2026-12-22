@@ -30,6 +30,7 @@ Creates a preview
       --git-user string                The user name to git clone the environment repository
   -h, --help                           help for create
       --no-comment                     Disables commenting on the Pull Request after preview is created
+      --no-deployment                  Disables registering deployment on the Pull Request after preview is created. Setting the environment variable NO_DEPLOYMENT has the same effect
       --no-watch                       Disables watching the preview namespace as we deploy the preview
       --path string                    An optional path added to the Preview ingress URL. If not specified uses $JX_PREVIEW_PATH
       --pr int                         the Pull Request number. If not specified we detect it via $PULL_NUMBER or $BRANCH_NAME environment variables
